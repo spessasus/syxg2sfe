@@ -377,6 +377,18 @@ soundBank.defaultModulators = soundBank.defaultModulators.filter((m) => {
     return cc !== 71 && !([72, 73, 75].includes(cc) && envelopeDestinations.includes(m.destination));
 });
 
+/**
+ * Converts float audio to 16-bit points. Core writes samples given as floats into SFe as 32-bit float WAV,
+ * which doubles the bank size, while the ROM waves and the bakes need only 16 bits.
+ */
+function toInt16(data: Float32Array) {
+    const points = new Int16Array(data.length);
+    for (let i = 0; i < data.length; i++) {
+        points[i] = Math.max(-32768, Math.min(32767, Math.floor(data[i] * 32768 + 0.5)));
+    }
+    return points;
+}
+
 const samples = bank.samples.map((s) => {
     const loopStart = s.attack;
     const loopEnd = s.loop > 0 ? s.attack + s.loop : s.attack;
@@ -389,7 +401,7 @@ const samples = bank.samples.map((s) => {
         loopStart,
         loopEnd
     );
-    sample.setAudioData(decodeSample(s), 44_100);
+    sample.setRawData(toInt16(decodeSample(s)));
     return sample;
 });
 soundBank.addSamples(...samples);
@@ -856,7 +868,7 @@ const instruments = bank.instruments.map((inst) => {
                     baked.loopStart,
                     baked.loopEnd
                 );
-                shared.setAudioData(baked.data, 44_100);
+                shared.setRawData(toInt16(baked.data));
                 if (baked.loopEnd === 0) shared.loopEnd = baked.data.length;
                 bakedSamples.push(shared);
                 pitchBakes.set(bakeKey, shared);
@@ -1056,12 +1068,8 @@ for (let i = 0; i < long.length; i += WORKERS) {
     const encoded = await Promise.all(
         batch.map((s) => encodeVorbis(s.getAudioData(), s.sampleRate))
     );
-    batch.forEach((s, j) => s.setCompressedData(encoded[j]));
+    batch.forEach((s, j) => s.setRawData(encoded[j], s.sampleLength));
 }
-// spessasynth_core's writer keeps one byte offset for all samples and gives a PCM sample offset / 2 as its start.
-// After an Ogg stream of odd length that start is half a sample off and the PCM sample reads one byte shifted
-// (noise at 1/50 of the level). With every PCM sample ahead of the compressed ones the offsets stay even.
-soundBank.samples.sort((a, b) => Number(a.isCompressed) - Number(b.isCompressed));
 const vorbis = soundBank.writeSFe({ rf64: false });
 fs.writeFileSync(vorbisFile, new Uint8Array(vorbis));
 console.log(
